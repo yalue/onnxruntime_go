@@ -1789,6 +1789,58 @@ func TestNonAsciiPath(t *testing.T) {
 	}
 }
 
+// Returns the resident set size of this process, in bytes. Skips the test on
+// systems without /proc/self/statm.
+func getResidentBytes(t testing.TB) int64 {
+	content, e := os.ReadFile("/proc/self/statm")
+	if e != nil {
+		t.Skipf("Can't read this process' memory usage: %s\n", e)
+	}
+	fields := strings.Fields(string(content))
+	if len(fields) < 2 {
+		t.Fatalf("Unexpected content in /proc/self/statm: %s\n", content)
+	}
+	pages, e := strconv.ParseInt(fields[1], 10, 64)
+	if e != nil {
+		t.Fatalf("Error parsing resident page count: %s\n", e)
+	}
+	return pages * int64(os.Getpagesize())
+}
+
+// Makes sure that the C copy of the .onnx file's path is freed.
+func TestSessionFilePathFreed(t *testing.T) {
+	InitializeRuntime(t)
+	defer CleanupRuntime(t)
+
+	// The file doesn't need to exist: the path is copied before onnxruntime
+	// tries to open it. A long path makes a leak easy to tell from noise.
+	filePath := strings.Repeat("a", 256*1024)
+	createSession := func() {
+		_, e := createCSessionFromFile(filePath, nil)
+		if e == nil {
+			t.Fatalf("Didn't get an error for a nonexistent .onnx file\n")
+		}
+	}
+
+	// Let allocators settle before taking the first measurement.
+	for i := 0; i < 20; i++ {
+		createSession()
+	}
+	before := getResidentBytes(t)
+	iterations := 200
+	for i := 0; i < iterations; i++ {
+		createSession()
+	}
+	growth := getResidentBytes(t) - before
+	leakSize := int64(iterations * len(filePath))
+	t.Logf("Memory grew by %d bytes; leaking every path would take %d.\n",
+		growth, leakSize)
+	if growth > leakSize/2 {
+		t.Errorf("Memory grew by %d bytes after failing to load a file %d "+
+			"times. The path is likely being leaked.\n", growth, iterations)
+	}
+}
+
 // This tests that the *WithONNXData method works for loading a session.
 // Hopefully this covers most other *WithONNXData variants, since all use the
 // same code internally when creating an OrtSession in C.

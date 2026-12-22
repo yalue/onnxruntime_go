@@ -2538,6 +2538,7 @@ func createCSessionFromFile(path string,
 	if e != nil {
 		return nil, fmt.Errorf("Unable to convert path to C path: %w", e)
 	}
+	defer C.free(unsafe.Pointer(cPath))
 	var ortSession *C.OrtSession
 	var ortSessionOptions *C.OrtSessionOptions
 	if options != nil {
